@@ -319,8 +319,10 @@ describe.skipIf(!enabled)("PostgreSQL API integration", () => {
           await runner?.stop();
           vi.unstubAllEnvs();
 
+          // An ordinary failed build has no fallback image ID. A matching
+          // shared image can still be adopted on the next worker tick.
           await db.query(
-            "UPDATE project_images SET state='failed' WHERE project_id=$1",
+            "UPDATE project_images SET state='failed',image_id=NULL WHERE project_id=$1",
             [project],
           );
           const failed = await start();
@@ -330,8 +332,8 @@ describe.skipIf(!enabled)("PostgreSQL API integration", () => {
           await runner?.stop();
           await clearRequest();
           await db.query(
-            "UPDATE project_images SET state='ready' WHERE project_id=$1",
-            [project],
+            "UPDATE project_images SET state='ready',image_id=$2 WHERE project_id=$1",
+            [project, built.image_id],
           );
 
           const create = docker.createContainer.bind(docker);
