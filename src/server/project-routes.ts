@@ -26,6 +26,10 @@ import {
   setAutoPackages,
 } from "./project-packages.js";
 import { packageNames } from "../runner/package-request.js";
+import {
+  projectImageBuilds,
+  requestProjectImageRebuild,
+} from "./project-images.js";
 import { clearProjectEnv, projectEnvironment } from "./project-env.js";
 import { uploadPath, copyFolderUpload } from "./folder-routes.js";
 import {
@@ -73,6 +77,14 @@ export function projectRoutes(app: FastifyInstance) {
       .extend({ requestId: z.uuid() })
       .parse(req.params);
     return removeProjectPackages(id, { requestId });
+  });
+  app.get("/api/projects/:id/image", async (req) =>
+    projectImageBuilds.status(projectParams.parse(req.params).id.toLowerCase()),
+  );
+  app.post("/api/projects/:id/image/rebuild", async (req, reply) => {
+    const id = projectParams.parse(req.params).id.toLowerCase();
+    await requestProjectImageRebuild(id);
+    return reply.code(202).send({ ok: true });
   });
   app.get("/api/projects/:id/environment", async (req) => {
     const id = z

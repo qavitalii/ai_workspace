@@ -44,6 +44,7 @@ These Chromium captures use fictional usage and package data and show the projec
 | Screen | Desktop | Mobile |
 | --- | --- | --- |
 | Project environment | [Usage](project-tools/project-tools-desktop.png) | [Over the limit](project-tools/project-tools-over-budget-mobile.png) |
+| Project runner image | [Ready](project-image-status/desktop-ready.png) | [Failed build and log](project-image-status/mobile-failed-log.png) |
 | System packages | [Desktop](system-packages/system-packages-desktop.png) | [Mobile](system-packages/system-packages-mobile.png) |
 | Package preinstall warning | [Desktop](system-packages/chat-preset-warning-desktop.png) | [Mobile](system-packages/chat-preset-warning-mobile.png) · [320 px](system-packages/narrow-banner-after-mobile.png) |
 | Disabled saved package | [Desktop](system-packages/settings-preset-failed-desktop.png) | [Mobile](system-packages/settings-preset-failed-mobile.png) |

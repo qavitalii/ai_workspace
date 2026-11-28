@@ -52,7 +52,9 @@ During an execution task, ask Codex or Claude Code to install a Debian package s
 
 Open **Project settings → Environment → System packages** to see saved Debian packages grouped by installation request, with the source chat and date. Turn **Remember packages installed by agents** off to stop saving new installs automatically. You can add a package by name or remove a package or an entire group from the saved list. **Installation failed** marks a disabled entry.
 
-Workspace preinstalls saved packages before an execution task starts, including in other chats of the same project. A task can start when a package fails to install. Workspace warns about failed installs and skips a package in future runs after three consecutive failures. To retry a disabled package, remove it from the saved list and add it again.
+Open **Project settings → Environment → Runner image** to check whether the project’s saved packages have been built into an image. **Ready** means a current image is available. **Outdated** means the project needs a current image. **Queued** means the request is waiting for the worker, and **Building** means the worker has started it. If the build shows **Failed**, open **Build log** for details. Choose **Rebuild** to request a fresh build. The status updates while Environment is open.
+
+When a suitable image is available, new project sessions start with its packages. Otherwise, Workspace attempts to preinstall saved packages before an execution task starts, including in other chats of the same project. A task can start when a package fails to install. Workspace warns about failed installs and skips a package in future runs after three consecutive failures. To retry a disabled package, remove it from the saved list and add it again.
 
 ### SSH servers
 

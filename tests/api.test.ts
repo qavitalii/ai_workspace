@@ -73,6 +73,7 @@ import {
 import {
   cleanProjectImageOrphans,
   findProjectImage,
+  projectImageBuilds,
   ProjectImageBuilds,
 } from "../src/server/project-images";
 const enabled = process.env.INTEGRATION_TESTS === "1";
@@ -517,7 +518,7 @@ describe.skipIf(!enabled)("PostgreSQL API integration", () => {
         replaceBase(id: string) {
           baseId = id;
         },
-        failBaseInspect(error: Error) {
+        failBaseInspect(error: Error | undefined) {
           baseInspectError = error;
         },
         complete(
@@ -538,6 +539,7 @@ describe.skipIf(!enabled)("PostgreSQL API integration", () => {
               Labels: labels,
             } as Docker.ImageInspectInfo["Config"],
           });
+          built.set(id, built.get(tag)!);
         },
         failNextBuiltImageInspect(error: Error) {
           inspectError = error;
@@ -549,6 +551,164 @@ describe.skipIf(!enabled)("PostgreSQL API integration", () => {
         },
       };
     }
+
+    it("validates image status and rebuild requests for projects without enabled packages", async () => {
+      const project = await newProject();
+      const url = `/api/projects/${project}/image`;
+      expect((await app.inject({ url })).statusCode).toBe(401);
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: url + "/rebuild",
+            headers: { origin },
+          })
+        ).statusCode,
+      ).toBe(401);
+      for (const method of ["GET", "POST"] as const) {
+        const suffix = "/image" + (method === "POST" ? "/rebuild" : "");
+        expect(
+          (
+            await app.inject({
+              method,
+              url: `/api/projects/${randomUUID()}${suffix}`,
+              headers,
+            })
+          ).statusCode,
+        ).toBe(404);
+      }
+      await addProjectPackage(project, "hello");
+      await db.query(
+        "UPDATE project_packages SET disabled=true WHERE project_id=$1",
+        [project],
+      );
+      expect((await app.inject({ url, headers })).json()).toEqual({
+        state: "none",
+        queued: false,
+        log: "",
+        error: null,
+      });
+      expect(
+        (await app.inject({ method: "POST", url: url + "/rebuild", headers }))
+          .statusCode,
+      ).toBe(409);
+    });
+
+    it("reports live image status and retries a failed manual rebuild without losing its diagnostics on launch", async () => {
+      const project = await newProject();
+      const url = `/api/projects/${project}/image`;
+      const status = async () => (await app.inject({ url, headers })).json();
+      const rebuild = async () => {
+        const reply = await app.inject({
+          method: "POST",
+          url: url + "/rebuild",
+          headers,
+        });
+        expect(reply.statusCode).toBe(202);
+        expect(reply.json()).toEqual({ ok: true });
+      };
+      const daemon = mockImageDaemon();
+      const stream = new PassThrough();
+      const build = vi
+        .spyOn(docker, "buildImage")
+        .mockImplementationOnce(async (_context, options) => {
+          daemon.complete(options!.labels!);
+          return stream;
+        })
+        .mockRejectedValueOnce(new Error("Debian mirror unavailable"))
+        .mockImplementationOnce(async (_context, options) => {
+          daemon.complete(options!.labels!, "sha256:" + "c".repeat(64));
+          return new PassThrough().end('{"stream":"Updated packages."}\n');
+        });
+      try {
+        await addProjectPackage(project, "hello");
+        expect(await status()).toMatchObject({
+          state: "outdated",
+          queued: true,
+        });
+        await projectImageBuilds.tick();
+        stream.write('{"stream":"Installing hello."}\n');
+        await vi.waitFor(async () =>
+          expect(await status()).toMatchObject({
+            state: "building",
+            log: "Installing hello.",
+          }),
+        );
+        stream.end();
+        await vi.waitFor(async () =>
+          expect(await status()).toMatchObject({
+            state: "ready",
+            queued: false,
+            log: "Installing hello.",
+          }),
+        );
+        await projectImageBuilds.recover();
+        expect(await status()).toMatchObject({ state: "ready", queued: true });
+        daemon.failBaseInspect(
+          Object.assign(new Error("Docker temporarily unavailable"), {
+            statusCode: 503,
+          }),
+        );
+        await Promise.all([rebuild(), rebuild()]);
+        daemon.failBaseInspect(undefined);
+        const pending = await queuedImageAt(project);
+        await rebuild();
+        expect(await status()).toMatchObject({ state: "ready", queued: true });
+        expect(await queuedImageAt(project)).toEqual(pending);
+        await projectImageBuilds.tick();
+        await vi.waitFor(async () =>
+          expect(await status()).toMatchObject({
+            state: "failed",
+            queued: false,
+            error: "Debian mirror unavailable",
+          }),
+        );
+        const base = await docker.getImage(config.image).inspect();
+        expect(
+          await findProjectImage(project, base, ["hello"], 1024 ** 2),
+        ).toBe("sha256:" + "b".repeat(64));
+        expect(await status()).toMatchObject({
+          state: "failed",
+          queued: false,
+          log: expect.stringContaining("Debian mirror unavailable"),
+        });
+        await rebuild();
+        expect(await status()).toMatchObject({
+          state: "failed",
+          queued: true,
+        });
+        await projectImageBuilds.tick();
+        await vi.waitFor(async () =>
+          expect(await status()).toMatchObject({
+            state: "ready",
+            queued: false,
+            log: "Updated packages.",
+          }),
+        );
+        expect(build).toHaveBeenCalledTimes(3);
+
+        daemon.replaceBase("sha256:" + "d".repeat(64));
+        expect(await status()).toEqual({
+          state: "outdated",
+          queued: false,
+          log: "",
+          error: null,
+        });
+        daemon.replaceBase(base.Id);
+        await addProjectPackage(project, "jq");
+        expect(await status()).toEqual({
+          state: "outdated",
+          queued: true,
+          log: "",
+          error: null,
+        });
+      } finally {
+        stream.end();
+        await vi.waitFor(() => expect(projectImageBuilds.busy).toBe(false));
+        build.mockRestore();
+        daemon.restore();
+      }
+    });
 
     it.skipIf(process.env.DOCKER_TESTS !== "1")(
       "builds, shares and cleans up project images, preserving runner configuration and recording failures",

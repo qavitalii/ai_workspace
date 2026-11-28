@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import Docker from "dockerode";
+import type { ProjectImageInfo } from "../shared.js";
 import { packageBudgetError, packageBudgets } from "../runner/package-disk.js";
 import { projectPackageNames } from "../runner/package-request.js";
 import { config, GiB } from "./config.js";
@@ -109,6 +110,28 @@ export async function queueProjectImage(projectId: string) {
   );
 }
 
+export async function requestProjectImageRebuild(projectId: string) {
+  await transaction(async (c) => {
+    const { rowCount } = await c.query(
+      "SELECT id FROM projects WHERE id=$1 FOR NO KEY UPDATE",
+      [projectId],
+    );
+    if (!rowCount)
+      throw Object.assign(new Error("Project not found"), { statusCode: 404 });
+    if (!(await projectPackagePresets(projectId, c)).size)
+      throw Object.assign(new Error("Add an enabled Debian package first."), {
+        statusCode: 409,
+      });
+    // Supersede a cache-reuse request. Repeated clicks share the pending build.
+    await c.query(
+      `UPDATE projects SET package_image_force_rebuild=true,
+         package_image_requested_at=GREATEST(clock_timestamp(),package_image_requested_at + interval '1 microsecond')
+       WHERE id=$1 AND NOT package_image_force_rebuild`,
+      [projectId],
+    );
+  });
+}
+
 export async function findProjectImage(
   projectId: string,
   base: Docker.ImageInspectInfo,
@@ -130,6 +153,12 @@ export async function findProjectImage(
   const candidates = [
     ...(id && imageIdPattern.test(id) && id !== base.Id ? [id] : []),
     imageTag(hash, config.data),
+    // A failed manual refresh can leave its previous immutable image usable.
+    ...(cached?.state === "failed" &&
+    cached.image_id &&
+    imageIdPattern.test(cached.image_id)
+      ? [cached.image_id]
+      : []),
   ];
   let oversized = false;
   for (const candidate of candidates) {
@@ -151,7 +180,8 @@ export async function findProjectImage(
         }
         // Publish the shared image for this project on the next worker tick.
         // The queued package list also protects it from image cleanup.
-        if (candidate !== id) await queueProjectImage(projectId);
+        if (candidate !== id && image.Id !== cached?.image_id)
+          await queueProjectImage(projectId);
         return image.Id;
       }
     }
@@ -303,21 +333,26 @@ async function drainCancelledBuild(
 }
 
 type Build = {
-  projectId: string;
+  request: ImageRequest;
+  progress: { log: string };
   base: string;
   hash: string;
   abort: AbortController;
   done: Promise<void>;
 };
 
-type ImageRequest = { projectId: string; requestedAt: string };
+type ImageRequest = {
+  projectId: string;
+  requestedAt: string;
+  forceRebuild: boolean;
+};
 
 async function clearRequest(
   c: Pick<typeof db, "query">,
   request: ImageRequest,
 ) {
   const { rowCount } = await c.query(
-    `UPDATE projects SET package_image_requested_at=NULL
+    `UPDATE projects SET package_image_requested_at=NULL,package_image_force_rebuild=false
      WHERE id=$1 AND package_image_requested_at=$2::timestamptz`,
     [request.projectId, request.requestedAt],
   );
@@ -337,9 +372,9 @@ async function pruneProjectImages(baseId: string, signal?: AbortSignal) {
   const { rows } = await db.query<{
     hash: string;
     image_id: string | null;
-    state: "building" | "ready";
+    state: "building" | "ready" | "failed";
   }>(
-    "SELECT hash,image_id,state FROM project_images WHERE state IN ('building','ready')",
+    "SELECT hash,image_id,state FROM project_images WHERE state IN ('building','ready') OR image_id IS NOT NULL",
   );
   const pending = new Set<string>();
   const retained = new Set<string>();
@@ -564,6 +599,70 @@ export class ProjectImageBuilds {
     return Boolean(this.polling || this.active);
   }
 
+  async status(projectId: string): Promise<ProjectImageInfo> {
+    const { record, packages } = await transaction(async (c) => {
+      const { rows } = await c.query<{
+        requestedAt: string | null;
+        state: "ready" | "building" | "failed" | null;
+        hash: string | null;
+        image_id: string | null;
+        log: string | null;
+        error: string | null;
+      }>(
+        `SELECT p.package_image_requested_at::text AS "requestedAt",
+           i.state,i.hash,i.image_id,i.log,i.error
+         FROM projects p LEFT JOIN project_images i ON i.project_id=p.id
+         WHERE p.id=$1 FOR SHARE OF p`,
+        [projectId],
+      );
+      if (!rows[0])
+        throw Object.assign(new Error("Project not found"), {
+          statusCode: 404,
+        });
+      return {
+        record: rows[0],
+        packages: await projectPackagePresets(projectId, c),
+      };
+    });
+    if (!packages.size)
+      return { state: "none", queued: false, log: "", error: null };
+    const queued = record.requestedAt !== null;
+    const active = this.active;
+    if (
+      active?.request.projectId === projectId &&
+      active.request.requestedAt === record.requestedAt &&
+      !active.abort.signal.aborted
+    )
+      return {
+        state: "building",
+        queued,
+        log: active.progress.log,
+        error: null,
+      };
+    const info: ProjectImageInfo = {
+      state: "outdated",
+      queued,
+      log: "",
+      error: null,
+    };
+    if (!record.hash || record.state === "building") return info;
+    const base = await inspectImage(config.image);
+    if (!base || imageHash(base.Id, packages.keys()) !== record.hash)
+      return info;
+    info.log = record.log ?? "";
+    if (record.state === "failed")
+      return { ...info, state: "failed", error: record.error };
+    if (record.image_id && imageIdPattern.test(record.image_id)) {
+      const image = await inspectImage(record.image_id);
+      if (
+        image?.Id === record.image_id &&
+        matchesFreshProjectImage(image, base.Id, record.hash)
+      )
+        return { ...info, state: "ready" };
+    }
+    return info;
+  }
+
   async recover() {
     // Reconcile existing projects after startup or a runner replacement.
     // Keep queued requests in order. The idle scan reconciles failures once
@@ -621,7 +720,12 @@ export class ProjectImageBuilds {
     const busy = await foregroundBusy();
     if (signal.aborted) return;
     if (this.active) {
-      const { projectId, base, hash, abort } = this.active;
+      const {
+        request: { projectId },
+        base,
+        hash,
+        abort,
+      } = this.active;
       if (
         busy ||
         imageHash(base, (await projectPackagePresets(projectId)).keys()) !==
@@ -657,7 +761,8 @@ export class ProjectImageBuilds {
     }
     if (signal.aborted) return;
     const { rows } = await db.query<ImageRequest>(
-      `SELECT id AS "projectId",package_image_requested_at::text AS "requestedAt"
+      `SELECT id AS "projectId",package_image_requested_at::text AS "requestedAt",
+         package_image_force_rebuild AS "forceRebuild"
        FROM projects WHERE package_image_requested_at IS NOT NULL
        ORDER BY package_image_requested_at,id LIMIT 1`,
     );
@@ -684,12 +789,14 @@ export class ProjectImageBuilds {
     if ((await foregroundBusy()) || signal.aborted) return;
     const hash = imageHash(base.Id, packages);
     const abort = new AbortController();
+    const progress = { log: "" };
     const done = this.build(
       request,
       base.Id,
       base.Config?.Labels,
       packages,
       hash,
+      progress,
       abort.signal,
     )
       .then(() => {
@@ -702,7 +809,7 @@ export class ProjectImageBuilds {
       .finally(() => {
         this.active = undefined;
       });
-    this.active = { projectId, base: base.Id, hash, abort, done };
+    this.active = { request, progress, base: base.Id, hash, abort, done };
   }
 
   async stop() {
@@ -718,6 +825,7 @@ export class ProjectImageBuilds {
     baseLabels: Record<string, string> | undefined,
     packages: string[],
     hash: string,
+    progress: { log: string },
     signal: AbortSignal,
   ) {
     const { projectId } = request;
@@ -729,14 +837,24 @@ export class ProjectImageBuilds {
     let created: string | null = null;
     let failure: string | null = null;
     let failedBudget: number | null = null;
-    let log = "";
     const appendLog = (text: string) => {
-      log = (log + redact(text.replaceAll("\0", ""))).slice(-maxLogLength);
+      progress.log = (progress.log + redact(text.replaceAll("\0", ""))).slice(
+        -maxLogLength,
+      );
     };
     if (signal.aborted) return;
     const supported = baseLabels?.[builderLabel] === "1";
     let image = supported ? await inspectImage(tag) : null;
+    // A build finished after a manual request can still be adopted after
+    // recovery or shared by another project that requested the same refresh.
     if (!matchesFreshProjectImage(image, base, hash)) image = null;
+    const previousImageId =
+      image &&
+      request.forceRebuild &&
+      Date.parse(image.Created) <= Date.parse(request.requestedAt)
+        ? image.Id
+        : null;
+    if (previousImageId) image = null;
     let concurrency = 0;
     let runBudget = 0;
     let budget = 0;
@@ -813,7 +931,7 @@ export class ProjectImageBuilds {
           // The installer in the base image reports its budget rejection in
           // the Docker build stream. Other build errors wait for the weekly
           // retry unless a new request is queued explicitly.
-          if (log.includes(packageBudgetError("run", budget)))
+          if (progress.log.includes(packageBudgetError("run", budget)))
             failedBudget = budget;
           throw error;
         }
@@ -858,10 +976,10 @@ export class ProjectImageBuilds {
         [
           projectId,
           hash,
-          imageId,
+          imageId ?? previousImageId,
           imageId ? "ready" : "failed",
           failure,
-          log,
+          progress.log,
           created,
           failedBudget,
           Boolean(measurementFailure),

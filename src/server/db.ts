@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS project_packages(
 );
 CREATE INDEX IF NOT EXISTS project_packages_source_chat ON project_packages(source_chat_id) WHERE source_chat_id IS NOT NULL;
 ALTER TABLE projects ADD COLUMN IF NOT EXISTS package_image_requested_at timestamptz;
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS package_image_force_rebuild boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS projects_pending_images ON projects(package_image_requested_at,id)
   WHERE package_image_requested_at IS NOT NULL;
 CREATE TABLE IF NOT EXISTS project_images(

@@ -1,11 +1,23 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import type { ProjectEnvironmentInfo } from "../shared";
 import { api } from "./api";
+import { ProjectImage } from "./ProjectImage";
 import { ProjectSystemPackages } from "./ProjectSystemPackages";
 import { Metric, resourceBytes } from "./ResourceMetric";
 
 export function ProjectEnvironment({ projectId }: { projectId: string }) {
   const [open, setOpen] = useState(false);
+  const [packageRevision, setPackageRevision] = useState(0);
+  const packagesChanged = useCallback(
+    () => setPackageRevision((value) => value + 1),
+    [],
+  );
   return (
     <details
       className="settings-disclosure"
@@ -13,7 +25,14 @@ export function ProjectEnvironment({ projectId }: { projectId: string }) {
     >
       <summary>Environment</summary>
       {open && <EnvironmentDetails projectId={projectId} />}
-      <ProjectSystemPackages projectId={projectId} open={open} />
+      {open && (
+        <ProjectImage projectId={projectId} revision={packageRevision} />
+      )}
+      <ProjectSystemPackages
+        projectId={projectId}
+        open={open}
+        onChange={packagesChanged}
+      />
     </details>
   );
 }

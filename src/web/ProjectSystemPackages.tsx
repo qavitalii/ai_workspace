@@ -22,9 +22,11 @@ function PackageError({ message }: { message: string }) {
 export function ProjectSystemPackages({
   projectId,
   open,
+  onChange,
 }: {
   projectId: string;
   open: boolean;
+  onChange: () => void;
 }) {
   const url = `/projects/${projectId}/packages`;
   const [data, setData] = useState<ProjectPackages>();
@@ -54,7 +56,10 @@ export function ProjectSystemPackages({
       setNotice("");
       let saved = false;
       try {
-        if (save) setNotice(await save());
+        if (save) {
+          setNotice(await save());
+          onChange();
+        }
         saved = true;
         function rememberFocus(control?: HTMLElement) {
           if (!control || document.activeElement !== control) return;
@@ -96,7 +101,7 @@ export function ProjectSystemPackages({
         setPending(null);
       }
     },
-    [url],
+    [url, onChange],
   );
 
   useEffect(() => {
