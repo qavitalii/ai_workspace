@@ -29,6 +29,7 @@ const instanceLabel = "ai.workspace.instance";
 const ownerLabel = "ai.workspace.env-owner";
 const hashLabel = "ai.workspace.env-hash";
 const baseLabel = "ai.workspace.base-image";
+const rebuildLabel = "ai.workspace.rebuild-request";
 const installProgram = "node /app/dist/node/runner/project-image-install.js";
 const imageIdPattern = /^sha256:[a-f0-9]{64}$/;
 const maxLogLength = 32 * 1024;
@@ -73,10 +74,15 @@ function imageLabels(base: string, hash: string) {
   };
 }
 
-function buildInstructions(labels: Record<string, string>, run: string | null) {
+function buildInstructions(
+  labels: Record<string, string>,
+  run: string | null,
+  rebuildKey?: string,
+) {
+  const request = rebuildKey ? ` ${rebuildLabel}=${rebuildKey}` : "";
   return [
     // The classic builder can keep untagged layers from a completed RUN.
-    `LABEL ${ownerLabel}=${labels[ownerLabel]} ${hashLabel}=${labels[hashLabel]} ${baseLabel}=${labels[baseLabel]}`,
+    `LABEL ${ownerLabel}=${labels[ownerLabel]} ${hashLabel}=${labels[hashLabel]} ${baseLabel}=${labels[baseLabel]}${request}`,
     "USER root",
     run,
     "USER node",
@@ -87,10 +93,12 @@ function matchesFreshProjectImage(
   image: Docker.ImageInspectInfo | null,
   base: string,
   hash: string,
+  rebuildKey?: string,
 ) {
   return (
     image?.Config?.User === "node" &&
     Date.parse(image.Created) > Date.now() - imageMaxAge &&
+    (!rebuildKey || image.Config.Labels?.[rebuildLabel] === rebuildKey) &&
     Object.entries(imageLabels(base, hash)).every(
       ([name, value]) => image.Config.Labels?.[name] === value,
     )
@@ -227,6 +235,7 @@ async function buildImage(
   concurrency: number,
   budget: number,
   labels: Record<string, string>,
+  rebuildKey: string | undefined,
   signal: AbortSignal,
   timeout: AbortSignal,
   shutdown: AbortSignal,
@@ -244,6 +253,7 @@ async function buildImage(
     ...buildInstructions(
       labels,
       `RUN WORKSPACE_PACKAGE_RUN_BUDGET=${budget} ${installProgram} ${concurrency} ${names} && rm -rf /var/lib/apt/lists/*`,
+      rebuildKey,
     ),
     "",
   ].join("\n");
@@ -493,7 +503,20 @@ async function isBuildContainer(
       .map(([key, value]) => `LABEL ${key}=${value}`)
       .sort(),
   ];
-  const step = steps.indexOf(metadata ? args[1] : null);
+  // Manual rebuilds append their request digest to the first ownership LABEL.
+  // The Dockerfile instruction count and the build-option suffix stay identical.
+  function matchesStep(actual: string, expected: string | null) {
+    if (actual === expected) return true;
+    if (expected !== steps[0]) return false;
+    const prefix = `${expected} ${rebuildLabel}=`;
+    return (
+      actual.startsWith(prefix) &&
+      /^[a-f0-9]{64}$/.test(actual.slice(prefix.length))
+    );
+  }
+  const step = metadata
+    ? steps.findIndex((expected) => matchesStep(args[1], expected))
+    : steps.indexOf(null);
   if (step < 0) return false;
   const history: { Id: string; CreatedBy: string }[] = await imageDocker
     .getImage(info.Image)
@@ -528,7 +551,11 @@ async function isBuildContainer(
         )
       );
     }
-    return CreatedBy === `${prefix}#(nop)  ${expected}`;
+    const metadataPrefix = `${prefix}#(nop)  `;
+    return (
+      CreatedBy.startsWith(metadataPrefix) &&
+      matchesStep(CreatedBy.slice(metadataPrefix.length), expected)
+    );
   });
 }
 
@@ -845,13 +872,14 @@ export class ProjectImageBuilds {
     if (signal.aborted) return;
     const supported = baseLabels?.[builderLabel] === "1";
     let image = supported ? await inspectImage(tag) : null;
-    // A build finished after a manual request can still be adopted after
-    // recovery or shared by another project that requested the same refresh.
+    // Retry a completed manual build after a database fault without relying on
+    // Docker and PostgreSQL having synchronized clocks.
+    const rebuildKey = request.forceRebuild
+      ? sha256(JSON.stringify([projectId, request.requestedAt]))
+      : undefined;
     if (!matchesFreshProjectImage(image, base, hash)) image = null;
     const previousImageId =
-      image &&
-      request.forceRebuild &&
-      Date.parse(image.Created) <= Date.parse(request.requestedAt)
+      image && rebuildKey && image.Config.Labels?.[rebuildLabel] !== rebuildKey
         ? image.Id
         : null;
     if (previousImageId) image = null;
@@ -920,6 +948,7 @@ export class ProjectImageBuilds {
             Number(reservedSlots),
             budget,
             labels,
+            rebuildKey,
             signal,
             timeout,
             this.shutdown.signal,
@@ -954,7 +983,7 @@ export class ProjectImageBuilds {
       // An Engine error here leaves the request pending so the next tick can
       // inspect and reuse the already-built image.
       image ??= await inspectImage(tag);
-      if (image && matchesFreshProjectImage(image, base, hash)) {
+      if (image && matchesFreshProjectImage(image, base, hash, rebuildKey)) {
         imageId = image.Id;
         created = image.Created;
       } else {

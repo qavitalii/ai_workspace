@@ -75,6 +75,7 @@ import {
   findProjectImage,
   projectImageBuilds,
   ProjectImageBuilds,
+  requestProjectImageRebuild,
 } from "../src/server/project-images";
 const enabled = process.env.INTEGRATION_TESTS === "1";
 describe.skipIf(!enabled)("PostgreSQL API integration", () => {
@@ -527,6 +528,7 @@ describe.skipIf(!enabled)("PostgreSQL API integration", () => {
           labels: Record<string, string>,
           id = "sha256:" + "b".repeat(64),
           size = 1024 ** 3 + 154 * 1024,
+          created = Date.now(),
         ) {
           const tag = managedImageTag(
             labels["ai.workspace.env-hash"],
@@ -535,7 +537,7 @@ describe.skipIf(!enabled)("PostgreSQL API integration", () => {
           built.set(tag, {
             Id: id,
             Size: size,
-            Created: new Date(Date.now()).toISOString(),
+            Created: new Date(created).toISOString(),
             Config: {
               User: "node",
               Labels: labels,
@@ -552,6 +554,24 @@ describe.skipIf(!enabled)("PostgreSQL API integration", () => {
           get.mockRestore();
         },
       };
+    }
+
+    async function manualImageLabels(
+      context: Parameters<Docker["buildImage"]>[0],
+      labels: Record<string, string>,
+    ) {
+      if (typeof context !== "object" || !("context" in context))
+        throw new Error("Expected a Dockerfile build context");
+      const dockerfile = await readFile(
+        path.join(context.context, "Dockerfile"),
+        "utf8",
+      );
+      const digest =
+        /^LABEL .+ ai\.workspace\.rebuild-request=([a-f0-9]{64})$/m.exec(
+          dockerfile,
+        );
+      expect(digest).not.toBeNull();
+      return { ...labels, "ai.workspace.rebuild-request": digest![1] };
     }
 
     it("validates image status and rebuild requests for projects without enabled packages", async () => {
@@ -614,12 +634,21 @@ describe.skipIf(!enabled)("PostgreSQL API integration", () => {
       const build = vi
         .spyOn(docker, "buildImage")
         .mockImplementationOnce(async (_context, options) => {
-          daemon.complete(options!.labels!);
+          // Docker timestamps can be ahead of the database clock.
+          daemon.complete(
+            options!.labels!,
+            undefined,
+            undefined,
+            Date.now() + 3_600_000,
+          );
           return stream;
         })
         .mockRejectedValueOnce(new Error("Debian mirror unavailable"))
-        .mockImplementationOnce(async (_context, options) => {
-          daemon.complete(options!.labels!, "sha256:" + "c".repeat(64));
+        .mockImplementationOnce(async (context, options) => {
+          daemon.complete(
+            await manualImageLabels(context, options!.labels!),
+            "sha256:" + "c".repeat(64),
+          );
           return new PassThrough().end('{"stream":"Updated packages."}\n');
         });
       try {
@@ -764,6 +793,7 @@ describe.skipIf(!enabled)("PostgreSQL API integration", () => {
             ).statusCode,
           ).toBe(200);
           await addProjectPackage(first, "jq");
+          await requestProjectImageRebuild(first);
           await addProjectPackage(second, "jq");
           await addProjectPackage(second, "hello");
           const missing = "workspace-missing-" + randomUUID();
@@ -784,6 +814,8 @@ describe.skipIf(!enabled)("PostgreSQL API integration", () => {
           expect(image.Config.Labels).toMatchObject({
             "ai.workspace.instance": config.data,
             "ai.workspace.env-hash": built.hash,
+            "ai.workspace.rebuild-request":
+              expect.stringMatching(/^[a-f0-9]{64}$/),
             "ai.workspace.base-image": base.Id,
             "ai.workspace.runner.package-installer": "1",
             "ai.workspace.runner.package-presets": "1",
@@ -1340,82 +1372,100 @@ describe.skipIf(!enabled)("PostgreSQL API integration", () => {
       }
     });
 
-    it("retries database faults before and after a build without rebuilding the image", async () => {
-      const project = await newProject();
-      await addProjectPackage(project, "hello");
-      const builder = new ProjectImageBuilds();
-      const daemon = mockImageDaemon();
-      const log = vi.spyOn(console, "error").mockImplementation(() => {});
-      const now = Date.now.bind(Date);
-      const clock = vi.spyOn(Date, "now");
-      const build = vi
-        .spyOn(docker, "buildImage")
-        .mockImplementation(async (_context, options) => {
-          daemon.complete(options!.labels!);
-          const stream = new PassThrough();
-          stream.end('{"stream":"Built image."}\n');
-          return stream;
-        });
-      const realConnect = db.connect.bind(db);
-      const realQuery = db.query.bind(db);
-      let starts = 0;
-      let finalizations = 0;
-      const query = vi.spyOn(db, "query").mockImplementation((...args) => {
-        const [sql] = args;
-        if (
-          typeof sql === "string" &&
-          sql.includes("SELECT id,$3,'building'") &&
-          ++starts === 1
-        )
-          return Promise.reject(new Error("Could not mark image building"));
-        return Reflect.apply(realQuery, db, args);
-      });
-      const connect = vi.spyOn(db, "connect").mockImplementation((callback) => {
-        if (callback) return realConnect(callback);
-        if (++finalizations === 1)
-          return Promise.reject(new Error("Database temporarily unavailable"));
-        return realConnect();
-      });
-      try {
-        await builder.tick();
-        await vi.waitFor(() =>
-          expect(log).toHaveBeenCalledWith(
-            "Project image build failed:",
-            expect.stringContaining("Could not mark image building"),
-          ),
-        );
-        expect(await imageState(project)).toBeUndefined();
-        expect(build).not.toHaveBeenCalled();
-        clock.mockImplementation(() => now() + 10_000);
-        await builder.tick();
-        await vi.waitFor(() =>
-          expect(log).toHaveBeenCalledWith(
-            "Project image build failed:",
-            expect.stringContaining("Database temporarily unavailable"),
-          ),
-        );
-        expect((await imageState(project)).state).toBe("building");
-        await builder.tick();
-        expect(finalizations).toBe(1);
-        clock.mockImplementation(() => now() + 20_000);
-        await vi.waitFor(async () => {
-          await builder.tick();
-          expect(await imageState(project)).toMatchObject({
-            state: "ready",
-            image_id: "sha256:" + "b".repeat(64),
+    it.each(["automatic", "manual"])(
+      "retries database faults before and after a %s build without rebuilding the image",
+      async (mode) => {
+        const project = await newProject();
+        await addProjectPackage(project, "hello");
+        if (mode === "manual") await requestProjectImageRebuild(project);
+        const builder = new ProjectImageBuilds();
+        const daemon = mockImageDaemon();
+        const log = vi.spyOn(console, "error").mockImplementation(() => {});
+        const now = Date.now.bind(Date);
+        const clock = vi.spyOn(Date, "now");
+        const build = vi
+          .spyOn(docker, "buildImage")
+          .mockImplementation(async (context, options) => {
+            const labels =
+              mode === "manual"
+                ? await manualImageLabels(context, options!.labels!)
+                : options!.labels!;
+            // A completed request can also have a Docker timestamp behind PostgreSQL.
+            daemon.complete(
+              labels,
+              undefined,
+              undefined,
+              Date.now() - 3_600_000,
+            );
+            const stream = new PassThrough();
+            stream.end('{"stream":"Built image."}\n');
+            return stream;
           });
+        const realConnect = db.connect.bind(db);
+        const realQuery = db.query.bind(db);
+        let starts = 0;
+        let finalizations = 0;
+        const query = vi.spyOn(db, "query").mockImplementation((...args) => {
+          const [sql] = args;
+          if (
+            typeof sql === "string" &&
+            sql.includes("SELECT id,$3,'building'") &&
+            ++starts === 1
+          )
+            return Promise.reject(new Error("Could not mark image building"));
+          return Reflect.apply(realQuery, db, args);
         });
-        expect(build).toHaveBeenCalledTimes(1);
-      } finally {
-        await builder.stop();
-        connect.mockRestore();
-        query.mockRestore();
-        build.mockRestore();
-        clock.mockRestore();
-        log.mockRestore();
-        daemon.restore();
-      }
-    });
+        const connect = vi
+          .spyOn(db, "connect")
+          .mockImplementation((callback) => {
+            if (callback) return realConnect(callback);
+            if (++finalizations === 1)
+              return Promise.reject(
+                new Error("Database temporarily unavailable"),
+              );
+            return realConnect();
+          });
+        try {
+          await builder.tick();
+          await vi.waitFor(() =>
+            expect(log).toHaveBeenCalledWith(
+              "Project image build failed:",
+              expect.stringContaining("Could not mark image building"),
+            ),
+          );
+          expect(await imageState(project)).toBeUndefined();
+          expect(build).not.toHaveBeenCalled();
+          clock.mockImplementation(() => now() + 10_000);
+          await builder.tick();
+          await vi.waitFor(() =>
+            expect(log).toHaveBeenCalledWith(
+              "Project image build failed:",
+              expect.stringContaining("Database temporarily unavailable"),
+            ),
+          );
+          expect((await imageState(project)).state).toBe("building");
+          await builder.tick();
+          expect(finalizations).toBe(1);
+          clock.mockImplementation(() => now() + 20_000);
+          await vi.waitFor(async () => {
+            await builder.tick();
+            expect(await imageState(project)).toMatchObject({
+              state: "ready",
+              image_id: "sha256:" + "b".repeat(64),
+            });
+          });
+          expect(build).toHaveBeenCalledTimes(1);
+        } finally {
+          await builder.stop();
+          connect.mockRestore();
+          query.mockRestore();
+          build.mockRestore();
+          clock.mockRestore();
+          log.mockRestore();
+          daemon.restore();
+        }
+      },
+    );
 
     it.each(["budget", "foreground"])(
       "retries a database fault during %s preparation without losing the image request",
