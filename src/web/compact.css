@@ -4537,6 +4537,7 @@ input[type="radio"] {
   }
 }
 
+.project-image,
 .project-system-packages {
   border-top: 1px solid var(--line);
   padding-top: 14px;
@@ -4624,6 +4625,44 @@ input[type="radio"] {
   background: #fbece8;
   color: #9b3527;
   font-size: 11px;
+}
+
+.project-image-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.project-image-heading h3,
+.project-image-status {
+  margin: 0;
+}
+.project-image-status {
+  color: var(--muted);
+  margin-top: 4px;
+}
+.project-image button[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: default;
+}
+.project-image .inline-error {
+  overflow-wrap: anywhere;
+}
+.project-image-log {
+  margin-top: 10px;
+}
+.project-image-log summary {
+  cursor: pointer;
+}
+.project-image-log pre {
+  max-height: 16rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  margin: 8px 0 0;
 }
 
 /* Provider logos */

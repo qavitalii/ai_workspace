@@ -119,6 +119,8 @@ Writes reserve capacity atomically across simultaneous tasks. If the next output
 
 The **System packages** section in the same panel manages up to 256 saved Debian package names per project. Automatic remembering is enabled by default. Turning it off keeps existing entries and allows manual changes. Clearing `/env` only clears the user-installed tools and caches. See [system tools for agent tasks](user-guide.md#system-tools-for-agent-tasks).
 
+Cached runner images use space on the Docker host. The **Project tools** usage meter measures files in `/env`. At launch, Workspace checks whether the package layers above the base image fit within the project’s remaining tool storage and preset budget. Projects on the same installation can share an image when their runner and enabled package list match. After a runner update, Workspace builds a replacement in the background and keeps images that existing containers still use.
+
 Each account still serves only one running task at a time. Increasing capacity does not create accounts, bypass provider quotas, or reserve CPU/RAM in advance. Each runner retains its configured CPU/RAM/PID limits. Size the server for your workloads and use the live metrics to observe actual usage. A 50-slot scheduler test is not a 50-container performance benchmark.
 
 On Linux VPS deployments, metrics describe the runtime host and the filesystem containing `DATA_ROOT`. Available memory includes reclaimable cache. On Docker Desktop, CPU and RAM describe Docker's Linux VM, not the entire Mac/Windows computer. Shared-host filesystem capacity can be synthetic, so physical disk availability is shown as unavailable there; check the host operating system instead. No external monitoring service is required.

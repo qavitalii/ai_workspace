@@ -12,6 +12,12 @@ export type ProjectPackages = {
     disabled: boolean;
   }[];
 };
+export type ProjectImageInfo = {
+  state: "none" | "ready" | "building" | "outdated" | "failed";
+  queued: boolean;
+  log: string;
+  error: string | null;
+};
 export type ProjectEnvironmentInfo = {
   usedBytes: number | null;
   limitBytes: number;
