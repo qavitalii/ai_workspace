@@ -574,13 +574,19 @@ describe.skipIf(!enabled)("PostgreSQL API integration", () => {
       return { ...labels, "ai.workspace.rebuild-request": digest![1] };
     }
 
+    // Status polling uses its own rate-limit bucket, like the package and
+    // environment API tests, so it cannot exhaust later tests' allowance.
+    function imageRequest(options: InjectOptions) {
+      return app.inject({ ...options, remoteAddress: "192.0.2.42" });
+    }
+
     it("validates image status and rebuild requests for projects without enabled packages", async () => {
       const project = await newProject();
       const url = `/api/projects/${project}/image`;
-      expect((await app.inject({ url })).statusCode).toBe(401);
+      expect((await imageRequest({ url })).statusCode).toBe(401);
       expect(
         (
-          await app.inject({
+          await imageRequest({
             method: "POST",
             url: url + "/rebuild",
             headers: { origin },
@@ -591,7 +597,7 @@ describe.skipIf(!enabled)("PostgreSQL API integration", () => {
         const suffix = "/image" + (method === "POST" ? "/rebuild" : "");
         expect(
           (
-            await app.inject({
+            await imageRequest({
               method,
               url: `/api/projects/${randomUUID()}${suffix}`,
               headers,
@@ -604,14 +610,14 @@ describe.skipIf(!enabled)("PostgreSQL API integration", () => {
         "UPDATE project_packages SET disabled=true WHERE project_id=$1",
         [project],
       );
-      expect((await app.inject({ url, headers })).json()).toEqual({
+      expect((await imageRequest({ url, headers })).json()).toEqual({
         state: "none",
         queued: false,
         log: "",
         error: null,
       });
       expect(
-        (await app.inject({ method: "POST", url: url + "/rebuild", headers }))
+        (await imageRequest({ method: "POST", url: url + "/rebuild", headers }))
           .statusCode,
       ).toBe(409);
     });
@@ -619,9 +625,9 @@ describe.skipIf(!enabled)("PostgreSQL API integration", () => {
     it("reports live image status and retries a failed manual rebuild without losing its diagnostics on launch", async () => {
       const project = await newProject();
       const url = `/api/projects/${project}/image`;
-      const status = async () => (await app.inject({ url, headers })).json();
+      const status = async () => (await imageRequest({ url, headers })).json();
       const rebuild = async () => {
-        const reply = await app.inject({
+        const reply = await imageRequest({
           method: "POST",
           url: url + "/rebuild",
           headers,
