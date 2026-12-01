@@ -747,6 +747,96 @@ describe.skipIf(!enabled)("PostgreSQL API integration", () => {
       }
     });
 
+    it.each(["failure", "restart"])(
+      "keeps the project's smaller image after a manual rebuild %s when the shared tag has moved",
+      async (mode) => {
+        const project = await newProject();
+        await addProjectPackage(project, "hello");
+        let builder = new ProjectImageBuilds();
+        const daemon = mockImageDaemon();
+        const stream = new PassThrough();
+        const failure = "Debian mirror unavailable";
+        const build = vi
+          .spyOn(docker, "buildImage")
+          .mockImplementationOnce(async (_context, options) => {
+            daemon.complete(options!.labels!, undefined, 1024 ** 3 + 500_000);
+            return new PassThrough().end('{"stream":"Built image."}\n');
+          })
+          .mockResolvedValueOnce(stream)
+          .mockRejectedValue(new Error(failure));
+        try {
+          await builder.tick();
+          const original = await vi.waitFor(async () => {
+            const state = await imageState(project);
+            expect(state?.state).toBe("ready");
+            expect(builder.busy).toBe(false);
+            return state;
+          });
+          const base = await docker.getImage(config.image).inspect();
+          const originalImage = await docker
+            .getImage(original.image_id)
+            .inspect();
+          // A second project's rebuild moves the shared tag to a larger image.
+          daemon.complete(
+            originalImage.Config.Labels!,
+            "sha256:" + "c".repeat(64),
+            base.Size + 900_000,
+          );
+          const selected = () =>
+            findProjectImage(project, base, ["hello"], 800_000);
+          expect(await selected()).toBe(original.image_id);
+          await requestProjectImageRebuild(project);
+          await builder.tick();
+          await vi.waitFor(() => expect(build).toHaveBeenCalledTimes(2));
+          expect(await imageState(project)).toMatchObject({
+            state: "building",
+            image_id: original.image_id,
+          });
+          expect(await selected()).toBe(original.image_id);
+          if (mode === "restart") {
+            const stopping = builder.stop();
+            stream.end();
+            await stopping;
+            builder = new ProjectImageBuilds();
+            await builder.recover();
+            await builder.tick();
+          } else {
+            stream.end(JSON.stringify({ error: failure }) + "\n");
+          }
+          await vi.waitFor(async () => {
+            expect(await imageState(project)).toMatchObject({
+              state: "failed",
+              image_id: original.image_id,
+              error: failure,
+            });
+            expect(builder.busy).toBe(false);
+          });
+          expect(await selected()).toBe(original.image_id);
+          expect(await queuedImageAt(project)).toBeNull();
+          expect(await builder.status(project)).toMatchObject({
+            state: "failed",
+            queued: false,
+            log: expect.stringContaining(failure),
+          });
+          // Another unsuccessful manual attempt must retain the same fallback.
+          await requestProjectImageRebuild(project);
+          await builder.tick();
+          await vi.waitFor(() => expect(builder.busy).toBe(false));
+          expect(await selected()).toBe(original.image_id);
+          expect(await imageState(project)).toMatchObject({
+            state: "failed",
+            image_id: original.image_id,
+          });
+          expect(await queuedImageAt(project)).toBeNull();
+        } finally {
+          stream.end();
+          await builder.stop();
+          build.mockRestore();
+          daemon.restore();
+        }
+      },
+    );
+
     it.skipIf(process.env.DOCKER_TESTS !== "1")(
       "builds, shares and cleans up project images, preserving runner configuration and recording failures",
       async () => {

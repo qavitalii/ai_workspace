@@ -161,9 +161,9 @@ export async function findProjectImage(
   const candidates = [
     ...(id && imageIdPattern.test(id) && id !== base.Id ? [id] : []),
     imageTag(hash, config.data),
-    // A failed manual refresh can leave its previous immutable image usable.
-    ...(cached?.state === "failed" &&
-    cached.image_id &&
+    // A pending or failed manual refresh can keep its previous image usable.
+    ...(cached?.state !== "ready" &&
+    cached?.image_id &&
     imageIdPattern.test(cached.image_id)
       ? [cached.image_id]
       : []),
@@ -878,11 +878,31 @@ export class ProjectImageBuilds {
       ? sha256(JSON.stringify([projectId, request.requestedAt]))
       : undefined;
     if (!matchesFreshProjectImage(image, base, hash)) image = null;
-    const previousImageId =
-      image && rebuildKey && image.Config.Labels?.[rebuildLabel] !== rebuildKey
-        ? image.Id
-        : null;
-    if (previousImageId) image = null;
+    let previousImageId: string | null = null;
+    if (
+      supported &&
+      rebuildKey &&
+      image?.Config.Labels?.[rebuildLabel] !== rebuildKey
+    ) {
+      previousImageId = image?.Id ?? null;
+      // Another project may have moved the shared tag to an image that does
+      // not fit this project's budget. Keep this project's own usable image.
+      const { rows } = await db.query<{ image_id: string | null }>(
+        "SELECT image_id FROM project_images WHERE project_id=$1 AND hash=$2",
+        [projectId, hash],
+      );
+      const savedId = rows[0]?.image_id;
+      if (savedId && savedId !== base && imageIdPattern.test(savedId)) {
+        const saved =
+          image?.Id === savedId ? image : await inspectImage(savedId);
+        if (
+          saved?.Id === savedId &&
+          matchesFreshProjectImage(saved, base, hash)
+        )
+          previousImageId = savedId;
+      }
+      image = null;
+    }
     let concurrency = 0;
     let runBudget = 0;
     let budget = 0;
@@ -890,12 +910,12 @@ export class ProjectImageBuilds {
     if (supported && !image && !signal.aborted) {
       concurrency = await concurrentTasks();
       const { rowCount } = await db.query(
-        `INSERT INTO project_images(project_id,hash,state)
-         SELECT id,$3,'building' FROM projects
+        `INSERT INTO project_images(project_id,hash,state,image_id)
+         SELECT id,$3,'building',$4 FROM projects
          WHERE id=$1 AND package_image_requested_at=$2::timestamptz
          FOR NO KEY UPDATE
-         ON CONFLICT(project_id) DO UPDATE SET hash=$3,state='building',image_id=NULL,error=NULL,log='',built_at=NULL,failed_budget_bytes=NULL,failed_env_measurement=false,failed_at=NULL,failed_base_id=NULL`,
-        [projectId, request.requestedAt, hash],
+         ON CONFLICT(project_id) DO UPDATE SET hash=$3,state='building',image_id=$4,error=NULL,log='',built_at=NULL,failed_budget_bytes=NULL,failed_env_measurement=false,failed_at=NULL,failed_base_id=NULL`,
+        [projectId, request.requestedAt, hash, previousImageId],
       );
       if (!rowCount) return;
       // Preparation failures leave the request pending for the worker retry.
