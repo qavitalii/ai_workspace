@@ -72,7 +72,7 @@ For light workloads, 4 GB RAM is a reasonable starting estimate, not a benchmark
 
 ## 3. Configuration
 
-Codex tasks use a bundled seccomp profile for their nested bubblewrap sandbox.
+Codex tasks in `read-only` and `workspace-write` modes use a bundled seccomp profile for their nested bubblewrap sandbox.
 It is sent inline through the Docker API, so there is no profile file to copy
 onto the Docker host. The host must support unprivileged user namespaces under
 its kernel and LSM policy. If bubblewrap reports a namespace or mount denial,

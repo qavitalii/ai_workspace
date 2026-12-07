@@ -19,7 +19,11 @@ import { isOutputLimit, outputLimitMessage } from "./output-storage.js";
 import { MAX_RESPONSE_BYTES } from "./runner-output.js";
 import { redact } from "./security.js";
 import { event, notify, bus } from "./events.js";
-import { githubSyncMessage, type AgentEvent } from "../shared.js";
+import {
+  codexSandboxMode,
+  githubSyncMessage,
+  type AgentEvent,
+} from "../shared.js";
 import { packageNames } from "../runner/package-request.js";
 import { rememberProjectPackages } from "./project-packages.js";
 import {
@@ -606,6 +610,7 @@ export async function runJob(job: any) {
                 : " (read and write; changes persist on the server)"),
           )
           .join("\n");
+    const autonomous = chat.autonomous && !approvedPlan;
     runtime = await launch(
       chat.id,
       job.account_id,
@@ -623,7 +628,9 @@ export async function runJob(job: any) {
         // Lets a chat started before per-chat sessions keep its native session.
         sessionId: native ? chat.session_id : null,
         installPackages: chat.mode !== "plan" && !shortcut,
-        codexSandbox: chat.provider === "codex",
+        codexSandbox:
+          chat.provider === "codex" &&
+          codexSandboxMode(chat.mode, autonomous) !== "danger-full-access",
         projectEnv:
           chat.mode === "plan" || (shortcut && shortcut.name !== "plan")
             ? "read-only"
@@ -686,7 +693,7 @@ export async function runJob(job: any) {
             : undefined,
         model: chat.model,
         effort: chat.effort,
-        autonomous: chat.autonomous && !approvedPlan,
+        autonomous,
         sessionId: native ? chat.session_id : undefined,
         attachments: attachments
           .filter((f) => f.message_id === job.message_id)

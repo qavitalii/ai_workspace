@@ -5,8 +5,7 @@ No account credentials or external inference are used.
 
 import http.server, json, os, pathlib, queue, signal, subprocess, threading, time
 
-requests = []
-request_offset = 0
+step = 0
 commands = json.loads(os.environ["CHAT_PROBE_COMMANDS"])
 
 
@@ -17,23 +16,13 @@ class Model(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         tools = [t.get("name") for t in body.get("tools", [])]
-        requests.append(
-            {
-                "tools": tools,
-                "outputs": [
-                    x
-                    for x in body.get("input", [])
-                    if x.get("type") == "function_call_output"
-                ],
-            }
-        )
-        step = len(requests) - 1 - request_offset
+        global step
         if step < len(commands):
             if "exec_command" in tools:
                 name = "exec_command"
                 args = {
                     "cmd": commands[step],
-                    "yield_time_ms": 1000,
+                    "yield_time_ms": 10000,
                     "max_output_tokens": 2000,
                 }
             elif "shell" in tools:
@@ -92,6 +81,7 @@ class Model(http.server.BaseHTTPRequestHandler):
                 },
             },
         ]
+        step += 1
         payload = "".join(
             "event: " + e["type"] + "\ndata: " + json.dumps(e) + "\n\n" for e in events
         ).encode()
@@ -188,7 +178,7 @@ try:
     result = conversation(input)
     if os.environ.get("PROBE_STAGE") == "install":
         session = next(e["id"] for e in result["events"] if e["type"] == "session")
-        request_offset = len(requests)
+        step = 0
         commands = [
             "test ! -w /env && b401b-npm-probe && b401b-python-probe && echo RESUME_READONLY_OK"
         ]
@@ -196,7 +186,6 @@ try:
             {**input, "sessionId": session, "mode": "plan"}
         )
         result["resumeSession"] = session
-    result["requests"] = requests
 finally:
     server.shutdown()
 print(json.dumps(result))

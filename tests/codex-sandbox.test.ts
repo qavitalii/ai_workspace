@@ -75,7 +75,7 @@ describe.skipIf(process.env.DOCKER_TESTS !== "1")(
                     ]
                   : stage === "absent"
                     ? [
-                        "if command -v b401b-npm-probe || command -v b401b-python-probe; then exit 1; else echo OTHER_PROJECT_CLEAN; fi",
+                        "if command -v b401b-npm-probe || command -v b401b-python-probe || python3 -c 'import b401b_python'; then exit 1; else echo OTHER_PROJECT_CLEAN; fi",
                       ]
                     : ["b401b-npm-probe && b401b-python-probe"],
               ),
@@ -310,15 +310,6 @@ describe.skipIf(process.env.DOCKER_TESTS !== "1")(
               }
             }
           }
-          if (data.persistence) {
-            const outcome = Object.values(data.persistence)[0] as any;
-            expect(outcome.result.exitCode, JSON.stringify(outcome)).toBe(0);
-            expect(outcome.result.stdout).toContain(
-              stage === "absent" ? "OTHER_PROJECT_CLEAN" : "B401B_NPM_OK",
-            );
-            if (stage !== "absent")
-              expect(outcome.result.stdout).toContain("B401B_PYTHON_OK");
-          }
           if (stage !== "mcp") {
             const chat = await execute(
               container,
@@ -335,12 +326,24 @@ describe.skipIf(process.env.DOCKER_TESTS !== "1")(
               conversation.events.some((e: any) => e.type === "completed"),
               JSON.stringify(conversation),
             ).toBe(true);
-            const outputs = JSON.stringify(
-              conversation.requests.map((r: any) => r.outputs),
-            );
-            expect(outputs, JSON.stringify(conversation)).toContain(
-              stage === "absent" ? "OTHER_PROJECT_CLEAN" : "B401B_NPM_OK",
-            );
+            const lastCommand = (events: typeof conversation.events) =>
+              events
+                .filter(
+                  (e: any) =>
+                    e.type === "checkpoint" &&
+                    e.item?.type === "commandExecution",
+                )
+                .at(-1)?.item;
+            const command = lastCommand(conversation.events);
+            expect(command, JSON.stringify(conversation)).toMatchObject({
+              exitCode: 0,
+            });
+            if (stage === "absent") {
+              expect(command.aggregatedOutput).toContain("OTHER_PROJECT_CLEAN");
+            } else {
+              expect(command.aggregatedOutput).toContain("B401B_NPM_OK");
+              expect(command.aggregatedOutput).toContain("B401B_PYTHON_OK");
+            }
             if (stage === "install") {
               expect(
                 conversation.resumed.events.some(
@@ -353,7 +356,10 @@ describe.skipIf(process.env.DOCKER_TESTS !== "1")(
                   (e: any) => e.type === "session",
                 ).id,
               ).toBe(conversation.resumeSession);
-              expect(outputs).toContain("RESUME_READONLY_OK");
+              expect(lastCommand(conversation.resumed.events)).toMatchObject({
+                exitCode: 0,
+                aggregatedOutput: expect.stringContaining("RESUME_READONLY_OK"),
+              });
               const approvals = conversation.events.filter(
                 (e: any) => e.type === "approval",
               );

@@ -28,7 +28,12 @@ import {
 import path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { projectToolEnvironment } from "../project-tool-environment.js";
-import { quotaError, type RunInput, type RunnerCommand } from "../shared.js";
+import {
+  codexSandboxMode,
+  quotaError,
+  type RunInput,
+  type RunnerCommand,
+} from "../shared.js";
 import { claudeSubscriptionUsage } from "../usage.js";
 const emit = (data: unknown) =>
   process.stdout.write(JSON.stringify(data) + "\n");
@@ -402,12 +407,7 @@ async function runCodex(input: RunInput, githubSyncPort?: number) {
         : input.autonomous
           ? "never"
           : "untrusted",
-    sandbox:
-      input.mode === "plan"
-        ? "read-only"
-        : input.autonomous
-          ? "danger-full-access"
-          : "workspace-write",
+    sandbox: codexSandboxMode(input.mode, input.autonomous),
     ...(input.model ? { model: input.model } : {}),
   };
   const r = await rpc(

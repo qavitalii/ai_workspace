@@ -11,5 +11,5 @@ upstream security changes when upgrading Docker or Codex.
 `../runner-seccomp.ts` adds the namespace and mount calls needed by the pinned
 Codex/bubblewrap sandbox. The supervisor sends the resulting JSON inline in the
 Docker API; no profile path needs to exist on the Docker host. It is bundled in
-the server build and used for Codex task containers only. There is no fallback
+the server build and used for Codex tasks in `read-only` or `workspace-write` mode. There is no fallback
 to unconfined seccomp or privileged containers when a sandbox cannot start.

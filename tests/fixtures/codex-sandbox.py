@@ -156,65 +156,40 @@ try:
             },
         )
     stage = os.environ.get("PROBE_STAGE")
-    if stage and stage != "mcp":
-        # Tiny offline fixtures prove actual npm/pip installation without needing
-        # a network exception, credentials or a model-driven approval request.
-        result["persistence"] = {}
-        prefix = "export NPM_CONFIG_PREFIX=/env/npm-global NPM_CONFIG_CACHE=/env/cache/npm PYTHONUSERBASE=/env/python PIP_CACHE_DIR=/env/cache/pip PIP_BREAK_SYSTEM_PACKAGES=1; export PATH=/env/npm-global/bin:/env/python/bin:$PATH; "
-        if stage == "install":
-            pkg = pathlib.Path("/tmp/npm-fixture")
-            pkg.mkdir()
-            (pkg / "package.json").write_text(
-                json.dumps(
-                    {
-                        "name": "b401b-npm-probe",
-                        "version": "1.0.0",
-                        "bin": {"b401b-npm-probe": "cli.js"},
-                    }
-                )
-            )
-            (pkg / "cli.js").write_text(
-                '#!/usr/bin/env node\nconsole.log("B401B_NPM_OK")\n'
-            )
-            (pkg / "cli.js").chmod(0o755)
-            with tarfile.open("/tmp/b401b-npm.tgz", "w:gz") as archive:
-                archive.add(pkg, arcname="package")
-            with zipfile.ZipFile(
-                "/tmp/b401b_python-1.0.0-py3-none-any.whl", "w"
-            ) as archive:
-                files = {
-                    "b401b_python.py": 'def main():\n    print("B401B_PYTHON_OK")\n',
-                    "b401b_python-1.0.0.dist-info/METADATA": "Metadata-Version: 2.1\nName: b401b-python\nVersion: 1.0.0\n",
-                    "b401b_python-1.0.0.dist-info/WHEEL": "Wheel-Version: 1.0\nGenerator: b401b\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
-                    "b401b_python-1.0.0.dist-info/entry_points.txt": "[console_scripts]\nb401b-python-probe = b401b_python:main\n",
+    if stage == "install":
+        # Chat A installs these local archives into the fresh project environment.
+        pkg = pathlib.Path("/tmp/npm-fixture")
+        pkg.mkdir()
+        (pkg / "package.json").write_text(
+            json.dumps(
+                {
+                    "name": "b401b-npm-probe",
+                    "version": "1.0.0",
+                    "bin": {"b401b-npm-probe": "cli.js"},
                 }
-                files["b401b_python-1.0.0.dist-info/RECORD"] = (
-                    "".join(name + ",,\n" for name in files)
-                    + "b401b_python-1.0.0.dist-info/RECORD,,\n"
-                )
-                for name, contents in files.items():
-                    archive.writestr(name, contents)
-            cmd = (
-                prefix
-                + "npm install -g --offline --no-audit --no-fund /tmp/b401b-npm.tgz && python3 -m pip install --user --no-index --no-deps /tmp/b401b_python-1.0.0-py3-none-any.whl && b401b-npm-probe && b401b-python-probe"
             )
-        elif stage == "absent":
-            cmd = (
-                prefix
-                + 'if command -v b401b-npm-probe || command -v b401b-python-probe || python3 -c "import b401b_python"; then exit 1; else echo OTHER_PROJECT_CLEAN; fi'
-            )
-        else:
-            cmd = prefix + "b401b-npm-probe && b401b-python-probe"
-        policy = policies["listed"] if stage == "install" else policies["read-only"]
-        result["persistence"][stage] = rpc(
-            "command/exec",
-            {
-                "cwd": "/workspace",
-                "timeoutMs": 30000,
-                "sandboxPolicy": policy,
-                "command": ["/bin/sh", "-c", cmd],
-            },
         )
+        (pkg / "cli.js").write_text(
+            '#!/usr/bin/env node\nconsole.log("B401B_NPM_OK")\n'
+        )
+        (pkg / "cli.js").chmod(0o755)
+        with tarfile.open("/tmp/b401b-npm.tgz", "w:gz") as archive:
+            archive.add(pkg, arcname="package")
+        with zipfile.ZipFile(
+            "/tmp/b401b_python-1.0.0-py3-none-any.whl", "w"
+        ) as archive:
+            files = {
+                "b401b_python.py": 'def main():\n    print("B401B_PYTHON_OK")\n',
+                "b401b_python-1.0.0.dist-info/METADATA": "Metadata-Version: 2.1\nName: b401b-python\nVersion: 1.0.0\n",
+                "b401b_python-1.0.0.dist-info/WHEEL": "Wheel-Version: 1.0\nGenerator: b401b\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+                "b401b_python-1.0.0.dist-info/entry_points.txt": "[console_scripts]\nb401b-python-probe = b401b_python:main\n",
+            }
+            files["b401b_python-1.0.0.dist-info/RECORD"] = (
+                "".join(name + ",,\n" for name in files)
+                + "b401b_python-1.0.0.dist-info/RECORD,,\n"
+            )
+            for name, contents in files.items():
+                archive.writestr(name, contents)
     if stage == "mcp":
         result["debian-before"] = shell("dpkg-query -W hello")
         mcp = subprocess.Popen(
