@@ -66,6 +66,10 @@ export type RunInput = {
   sessionId?: string;
   attachments: { path: string; mime: string }[];
 };
+export function codexSandboxMode(mode: RunInput["mode"], autonomous: boolean) {
+  if (mode === "plan") return "read-only";
+  return autonomous ? "danger-full-access" : "workspace-write";
+}
 export type RunnerCommand =
   | { type: "start"; input: RunInput }
   | { type: "github_sync_result"; id: string; message: string; ok: boolean }

@@ -54,6 +54,23 @@ A browser update pauses image work. If the build reaches its five-minute deadlin
 
 Before a writable start, a restricted helper measures the directory. If usage is over the configured per-project limit or measurement fails, that session can read existing tools. Workspace checks the limit at session start, so an active session retains its original mount permissions. Clearing tools checks active jobs and terminals under the scheduler lock, invalidates cached usage and detaches the project's directory. Startup retries any unfinished deletion of detached files.
 
+For Codex execution, the supervisor marks whether the final `/env` mount is writable. The adapter adds `/env` to `sandbox_workspace_write.writable_roots` only for execution with that marker. Planning, native operations, personal chats and mounts downgraded by the budget check receive no extra root. The same applies when resuming a native session. Docker mount permissions remain the outer boundary; a Codex writable root never makes a read-only mount writable.
+
+### Codex sandbox inside Docker
+
+Codex tasks in `read-only` or `workspace-write` mode use a pinned Moby seccomp allowlist with additions for bubblewrap: `clone` only when `CLONE_NEWUSER` is set, `unshare` only with `CLONE_NEWUSER`, and `mount`, `umount2`, `pivot_root`. The ordinary non-namespace clone rules and `clone3` fallback remain intact. The supervisor bundles this profile and sends it inline to Docker; it needs no profile file on the daemon host. Autonomous Codex execution in `danger-full-access` mode uses Docker’s default profile, as do other providers, account-management, terminal and helper containers. See [profile provenance and license](../src/server/seccomp/README.md).
+
+These additions let bubblewrap build a restricted filesystem inside a child user namespace. They expose additional kernel operations to the entire Codex task container, including the package broker. They grant no capabilities in the outer namespace: the agent stays UID 1000 with all capability sets dropped and `no-new-privileges`. Capabilities inside a newly created child user namespace are not host capabilities. The broker's inherited Landlock policy continues to deny project/profile access and mount topology changes. Codex's own network restrictions still block direct network and broker-socket connections; system installs use the existing stdio MCP transport. The chat's approval policy is unchanged.
+
+When the Docker daemon reports AppArmor, restricted Codex tasks also select the
+named `ai-workspace-codex-v1` profile. It derives from the same Moby revision
+and permits bubblewrap's mount staging under `/tmp` and `/newroot`, its two root
+pivots and its mount propagation changes. These permissions apply to the task
+container. The deployment scripts persist the profile on the Docker host for
+subsequent boots. Docker rejects a launch if the named profile is missing.
+
+There is no retry with privileged containers, extra capabilities or unconfined seccomp if startup fails. Hosts must allow unprivileged user namespaces under their kernel and LSM policy. Docker integration tests exercise the real pinned CLI, both root filesystem modes, project tool persistence, nested namespace attempts and broker isolation. Scripted model responses additionally exercise the real adapter's approval allow/deny path and installation of a Debian package through the advertised MCP tool without using account credentials; they do not verify provider authentication or live inference.
+
 ## Account profiles
 
 An agent can be prompt-injected, so `/profile` is not persistent agent-writable state. Before each run the supervisor creates `run-profiles/<run-id>`, copies in the account's sign-in files and, for chat runs, that chat's stored session transcript, and mounts it at `/profile`. Once the container is removed (or its processes have exited), the supervisor:

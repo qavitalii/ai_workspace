@@ -2355,6 +2355,12 @@ describe.skipIf(!enabled)("PostgreSQL API integration", () => {
         });
       try {
         await runJob(job);
+        expect(runner).toHaveBeenCalledWith(
+          chat,
+          account,
+          expect.any(Function),
+          expect.objectContaining({ codexSandbox: true }),
+        );
         return await run(emit, job.id);
       } finally {
         runner.mockRestore();
@@ -2668,7 +2674,7 @@ describe.skipIf(!enabled)("PostgreSQL API integration", () => {
             return {
               Type: "bind",
               Source: fixture,
-              Target: target,
+              Target: `/tmp/workspace-startup-failure-${index}`,
               ReadOnly: true,
             } as const;
           }),
@@ -2680,8 +2686,22 @@ describe.skipIf(!enabled)("PostgreSQL API integration", () => {
             if (
               options.Entrypoint?.[0] ===
               "/usr/local/bin/workspace-package-runner"
-            )
+            ) {
               options.HostConfig?.Mounts?.push(...mounts);
+              // Materialize the stubs in the image filesystem before Landlock
+              // starts. A host bind mount at /usr/bin can itself fail exec under
+              // Landlock, masking the intended apt-cache exit-code failure.
+              options.Entrypoint = [
+                "/bin/sh",
+                "-ec",
+                scripts
+                  .map(
+                    ([target], index) =>
+                      `cp /tmp/workspace-startup-failure-${index} ${target}; chmod 755 ${target};`,
+                  )
+                  .join(" ") + " exec /usr/local/bin/workspace-package-runner",
+              ];
+            }
             return createContainer(options);
           });
         let runner;
@@ -4315,7 +4335,7 @@ esac
     );
     expect(await outputStorage()).toEqual(saved);
   });
-  async function fakeJob() {
+  async function fakeJob(approvedPlan?: string) {
     const message = randomUUID(),
       id = randomUUID();
     await db.query(
@@ -4328,6 +4348,13 @@ esac
         [id, chat, message, account],
       )
     ).rows[0];
+    if (approvedPlan) {
+      await db.query(
+        "INSERT INTO approvals(id,job_id,request_id,description,kind,details,decision) VALUES($1,$2,$3,'Approve plan','plan_exit',$4,true)",
+        [randomUUID(), job.id, randomUUID(), JSON.stringify(approvedPlan)],
+      );
+      job.attempt = 1;
+    }
     let emit!: (e: any) => void | Promise<void>;
     const runtime = {
       id: "fake-runner",
@@ -4344,6 +4371,35 @@ esac
     await runJob(job);
     return { job, runtime, emit };
   }
+  it.each([
+    { mode: "default", approvedPlan: undefined, sandbox: false },
+    { mode: "plan", approvedPlan: undefined, sandbox: true },
+    { mode: "default", approvedPlan: "Use the project tools", sandbox: true },
+  ])(
+    "selects the Codex profile for autonomous $mode with approved plan $approvedPlan",
+    async ({ mode, approvedPlan, sandbox }) => {
+      await db.query("UPDATE chats SET mode=$2, autonomous=true WHERE id=$1", [
+        chat,
+        mode,
+      ]);
+      const { emit, runtime } = await fakeJob(approvedPlan);
+      try {
+        expect(runtimeModule.launch).toHaveBeenCalledWith(
+          chat,
+          account,
+          expect.any(Function),
+          expect.objectContaining({ codexSandbox: sandbox }),
+        );
+        expect(runtime.send.mock.calls[0][0].input).toMatchObject({
+          mode,
+          autonomous: !approvedPlan,
+        });
+      } finally {
+        await emit({ type: "completed" });
+        vi.restoreAllMocks();
+      }
+    },
+  );
   it("appends deduplicated image download links to the saved chat reply", async () => {
     const { job, emit } = await fakeJob();
     try {
@@ -6786,6 +6842,7 @@ esac
       expect(launch).toHaveBeenCalledWith(chat, other, expect.any(Function), {
         sessionId: null,
         installPackages: true,
+        codexSandbox: false,
         projectEnv: "read-write",
       });
       expect(send.mock.calls[0][0].input).toMatchObject({
@@ -6867,6 +6924,7 @@ esac
           {
             sessionId: null,
             installPackages: false,
+            codexSandbox: false,
             projectEnv: "read-only",
           },
         );
@@ -6940,6 +6998,7 @@ esac
           {
             sessionId: "existing-claude-plan-session",
             installPackages: true,
+            codexSandbox: false,
             projectEnv: "read-write",
           },
         );

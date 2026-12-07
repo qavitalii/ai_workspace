@@ -13,6 +13,7 @@ import { describe, expect, it } from "vitest";
 import {
   claudeIntegrations,
   codexIntegrations,
+  projectToolsWritable,
 } from "../src/runner/integrations";
 import { integrationInput } from "../src/server/integrations";
 
@@ -24,6 +25,44 @@ const docs = {
 } as const;
 
 describe("project integrations", () => {
+  it("only adds /env for execution with a writable project mount", () => {
+    const input = {
+      provider: "codex" as const,
+      prompt: "",
+      autonomous: false,
+      attachments: [],
+    };
+    for (const writable of ["0", "1", undefined]) {
+      for (const mode of ["default", "plan"] as const) {
+        for (const operation of [
+          undefined,
+          "review",
+          "compact",
+          "native",
+        ] as const) {
+          const eligible = projectToolsWritable(
+            { ...input, mode, operation },
+            {
+              WORKSPACE_PROJECT_ENV_WRITABLE: writable,
+            },
+          );
+          expect(eligible).toBe(
+            writable === "1" && mode === "default" && !operation,
+          );
+          const { args } = codexIntegrations(
+            [],
+            undefined,
+            undefined,
+            eligible,
+          );
+          expect(args).toContain(
+            "sandbox_workspace_write.writable_roots=" +
+              JSON.stringify(eligible ? ["/env"] : []),
+          );
+        }
+      }
+    }
+  });
   it("passes the Codex bearer through the environment and selects the configured plugin", () => {
     const { args, env } = codexIntegrations([
       docs,
