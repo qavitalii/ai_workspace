@@ -8,6 +8,7 @@ import { db } from "../src/server/db";
 import { docker, launch, type Running } from "../src/server/runtime";
 import * as settings from "../src/server/settings";
 import * as projectEnvironment from "../src/server/project-env";
+import { codexSandboxSecurityOpt } from "../src/server/runner-seccomp";
 
 function frame(value: unknown) {
   const body = Buffer.from(JSON.stringify(value) + "\n");
@@ -104,6 +105,25 @@ describe("runtime output lifecycle with an isolated Docker fixture", () => {
       await running.stop();
     }
   });
+  it("sends an inline sandbox profile only when requested for Codex", async () => {
+    const { create } = await fixture();
+    for (const codexSandbox of [false, true]) {
+      const run = await launch(null, "fixture-account", vi.fn(), {
+        codexSandbox,
+      });
+      try {
+        expect(create.mock.lastCall![0].HostConfig?.SecurityOpt).toEqual([
+          "no-new-privileges:true",
+          ...(codexSandbox ? [codexSandboxSecurityOpt] : []),
+        ]);
+        expect(create.mock.lastCall![0].Env).toContain(
+          "WORKSPACE_PROJECT_ENV_WRITABLE=0",
+        );
+      } finally {
+        await run.stop();
+      }
+    }
+  });
   it.each([
     [null, undefined],
     ["fixture-project", undefined],
@@ -164,6 +184,10 @@ describe("runtime output lifecycle with an isolated Docker fixture", () => {
             Target: "/env",
             ReadOnly: projectEnv === "read-only",
           });
+          expect(options.Env).toContain(
+            "WORKSPACE_PROJECT_ENV_WRITABLE=" +
+              (projectEnv === "read-write" ? "1" : "0"),
+          );
           const directory = await stat(source);
           expect(directory.mode & 0o777).toBe(0o700);
           if (process.getuid?.() === 0)
@@ -231,6 +255,9 @@ describe("runtime output lifecycle with an isolated Docker fixture", () => {
           expect.objectContaining({ Target: "/env", ReadOnly: true }),
         );
         expect(run.projectEnvWarning).toContain(message);
+        expect(create.mock.lastCall![0].Env).toContain(
+          "WORKSPACE_PROJECT_ENV_WRITABLE=0",
+        );
         expect(onEvent).toHaveBeenCalledWith({
           type: "warning",
           message: run.projectEnvWarning,

@@ -2355,6 +2355,12 @@ describe.skipIf(!enabled)("PostgreSQL API integration", () => {
         });
       try {
         await runJob(job);
+        expect(runner).toHaveBeenCalledWith(
+          chat,
+          account,
+          expect.any(Function),
+          expect.objectContaining({ codexSandbox: true }),
+        );
         return await run(emit, job.id);
       } finally {
         runner.mockRestore();
@@ -2668,7 +2674,7 @@ describe.skipIf(!enabled)("PostgreSQL API integration", () => {
             return {
               Type: "bind",
               Source: fixture,
-              Target: target,
+              Target: `/tmp/workspace-startup-failure-${index}`,
               ReadOnly: true,
             } as const;
           }),
@@ -2680,8 +2686,22 @@ describe.skipIf(!enabled)("PostgreSQL API integration", () => {
             if (
               options.Entrypoint?.[0] ===
               "/usr/local/bin/workspace-package-runner"
-            )
+            ) {
               options.HostConfig?.Mounts?.push(...mounts);
+              // Materialize the stubs in the image filesystem before Landlock
+              // starts. A host bind mount at /usr/bin can itself fail exec under
+              // Landlock, masking the intended apt-cache exit-code failure.
+              options.Entrypoint = [
+                "/bin/sh",
+                "-ec",
+                scripts
+                  .map(
+                    ([target], index) =>
+                      `cp /tmp/workspace-startup-failure-${index} ${target}; chmod 755 ${target};`,
+                  )
+                  .join(" ") + " exec /usr/local/bin/workspace-package-runner",
+              ];
+            }
             return createContainer(options);
           });
         let runner;
@@ -6786,6 +6806,7 @@ esac
       expect(launch).toHaveBeenCalledWith(chat, other, expect.any(Function), {
         sessionId: null,
         installPackages: true,
+        codexSandbox: false,
         projectEnv: "read-write",
       });
       expect(send.mock.calls[0][0].input).toMatchObject({
@@ -6867,6 +6888,7 @@ esac
           {
             sessionId: null,
             installPackages: false,
+            codexSandbox: false,
             projectEnv: "read-only",
           },
         );
@@ -6940,6 +6962,7 @@ esac
           {
             sessionId: "existing-claude-plan-session",
             installPackages: true,
+            codexSandbox: false,
             projectEnv: "read-write",
           },
         );

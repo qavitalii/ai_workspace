@@ -32,6 +32,7 @@ import {
 import { packageBudgets } from "../runner/package-disk.js";
 import { packagePresetResults } from "../runner/package-request.js";
 import { redact } from "./security.js";
+import { codexSandboxSecurityOpt } from "./runner-seccomp.js";
 import {
   prepareProfile,
   recoverRunProfiles,
@@ -66,6 +67,7 @@ export async function launch(
     signIn?: boolean;
     installPackages?: boolean;
     projectEnv?: "read-only" | "read-write";
+    codexSandbox?: boolean;
   } = {},
 ): Promise<Running> {
   const w = chatId ? await chatWorkspace(chatId) : null;
@@ -300,6 +302,8 @@ export async function launch(
         ...Object.entries({
           ...aws?.env,
           ...projectEnv?.env,
+          WORKSPACE_PROJECT_ENV_WRITABLE:
+            projectEnv && !projectEnv.mount.ReadOnly ? "1" : "0",
           ...packageEnv,
           ...(projectImage
             ? {
@@ -333,7 +337,10 @@ export async function launch(
               ],
             }
           : {}),
-        SecurityOpt: ["no-new-privileges:true"],
+        SecurityOpt: [
+          "no-new-privileges:true",
+          ...(options.codexSandbox ? [codexSandboxSecurityOpt] : []),
+        ],
         ReadonlyRootfs: !installPackages,
         Tmpfs: {
           "/tmp": "rw,nosuid,nodev,size=512m",

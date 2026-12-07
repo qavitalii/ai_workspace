@@ -13,7 +13,7 @@ import {
   copyFile,
 } from "node:fs/promises";
 import path from "node:path";
-import type { ProjectIntegration } from "../shared.js";
+import type { ProjectIntegration, RunInput } from "../shared.js";
 
 const exec = promisify(execFile);
 const packageServer = {
@@ -29,12 +29,28 @@ const githubServer = (port: number) => ({
   args: ["/app/dist/node/runner/github-sync-tool.js", String(port)],
 });
 
+export function projectToolsWritable(
+  input: RunInput,
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  return (
+    env.WORKSPACE_PROJECT_ENV_WRITABLE === "1" &&
+    input.mode !== "plan" &&
+    !input.operation
+  );
+}
+
 export function codexIntegrations(
   entries: ProjectIntegration[],
   packageServerName?: string,
   githubSyncPort?: number,
+  writableProjectTools = false,
 ) {
-  const args: string[] = [];
+  const args: string[] = [
+    "-c",
+    "sandbox_workspace_write.writable_roots=" +
+      JSON.stringify(writableProjectTools ? ["/env"] : []),
+  ];
   const env: Record<string, string> = {};
   if (packageServerName) {
     const server = "mcp_servers." + packageServerName;

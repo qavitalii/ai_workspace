@@ -1,4 +1,5 @@
 import { build } from "esbuild";
+import { copyFile, mkdir } from "node:fs/promises";
 await build({
   entryPoints: [
     "src/server/main.ts",
@@ -26,3 +27,10 @@ await build({
   packages: "external",
   sourcemap: true,
 });
+// The pinned seccomp baseline is bundled into server JavaScript. Retain its
+// Apache license in both Docker targets and other distributions of dist/node.
+await mkdir("dist/node/licenses", { recursive: true });
+await copyFile(
+  "src/server/seccomp/LICENSE",
+  "dist/node/licenses/moby-profiles-LICENSE",
+);

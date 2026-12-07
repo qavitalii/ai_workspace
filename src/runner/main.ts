@@ -1,5 +1,6 @@
 import {
   codexIntegrations,
+  projectToolsWritable,
   codexPluginHome,
   claudeIntegrations,
   packageToolName,
@@ -187,11 +188,13 @@ async function codex(
   packageServerName?: string,
   githubSyncPort?: number,
   saveImages = false,
+  writableProjectTools = false,
 ) {
   const integrations = codexIntegrations(
     entries,
     packageServerName,
     githubSyncPort,
+    writableProjectTools,
   );
   await mkdir("/profile/.codex", { recursive: true });
   const home = await codexPluginHome(entries);
@@ -361,12 +364,7 @@ function packageServerFor(input: RunInput) {
 function executionPrompt(input: RunInput, packageServerName?: string) {
   let prompt = input.prompt;
   if (input.projectEnvWarning) prompt += "\n\n" + input.projectEnvWarning;
-  else if (
-    process.env.WORKSPACE_PROJECT_TOOL_PATH &&
-    input.mode !== "plan" &&
-    !input.operation &&
-    (input.provider === "claude" || input.autonomous)
-  )
+  else if (projectToolsWritable(input))
     prompt +=
       "\n\nUser-level tools persist for this project in /env. Use npm install -g or pip install --user for tools the project needs. Other agents of this project share them.";
   if (preinstalledPackages.length)
@@ -394,6 +392,7 @@ async function runCodex(input: RunInput, githubSyncPort?: number) {
     packageServerName,
     githubSyncPort,
     input.mode !== "plan" && (!input.operation || input.operation === "native"),
+    projectToolsWritable(input),
   );
   const args: any = {
     cwd: "/workspace",

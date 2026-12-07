@@ -623,6 +623,7 @@ export async function runJob(job: any) {
         // Lets a chat started before per-chat sessions keep its native session.
         sessionId: native ? chat.session_id : null,
         installPackages: chat.mode !== "plan" && !shortcut,
+        codexSandbox: chat.provider === "codex",
         projectEnv:
           chat.mode === "plan" || (shortcut && shortcut.name !== "plan")
             ? "read-only"

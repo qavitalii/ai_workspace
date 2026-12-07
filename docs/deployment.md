@@ -72,6 +72,14 @@ For light workloads, 4 GB RAM is a reasonable starting estimate, not a benchmark
 
 ## 3. Configuration
 
+Codex tasks use a bundled seccomp profile for their nested bubblewrap sandbox.
+It is sent inline through the Docker API, so there is no profile file to copy
+onto the Docker host. The host must support unprivileged user namespaces under
+its kernel and LSM policy. If bubblewrap reports a namespace or mount denial,
+check that policy and run the [sandbox verification](architecture.md#codex-sandbox-inside-docker);
+do not switch to privileged containers or disable seccomp. Upgrade the server
+and runner together to apply the profile and project-tool integration.
+
 The installer creates `.env` with permissions `600`. Do not commit it or include it in support requests.
 
 | Variable | Purpose |
