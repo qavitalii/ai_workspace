@@ -192,53 +192,7 @@ try:
                 archive.writestr(name, contents)
     if stage == "mcp":
         result["debian-before"] = shell("dpkg-query -W hello")
-        mcp = subprocess.Popen(
-            ["node", "/app/dist/node/runner/package-tools.js"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        mcp_responses = queue.Queue()
 
-        def read_mcp():
-            for line in mcp.stdout:
-                mcp_responses.put(json.loads(line))
-
-        threading.Thread(target=read_mcp, daemon=True).start()
-        try:
-            mcp.stdin.write(
-                json.dumps(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "method": "tools/call",
-                        "params": {
-                            "name": "install",
-                            "arguments": {"packages": ["hello"]},
-                        },
-                    }
-                )
-                + "\n"
-            )
-            mcp.stdin.flush()
-            result["debian-mcp"] = mcp_responses.get(timeout=130)
-            result["debian-after"] = rpc(
-                "command/exec",
-                {
-                    "cwd": "/workspace",
-                    "timeoutMs": 10000,
-                    "sandboxPolicy": policies["listed"],
-                    "command": ["/bin/sh", "-c", "hello; dpkg-query -W hello"],
-                },
-            )
-        finally:
-            mcp.terminate()
-            try:
-                mcp.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                mcp.kill()
-                mcp.wait()
 finally:
     proc.terminate()
     try:

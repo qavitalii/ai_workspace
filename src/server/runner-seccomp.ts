@@ -44,3 +44,10 @@ export const codexSandboxSecurityOpt =
       { names: ["mount", "umount2", "pivot_root"], action: "SCMP_ACT_ALLOW" },
     ],
   });
+
+export function codexSandboxSecurityOpts(daemonSecurityOptions: string[]) {
+  const options = [codexSandboxSecurityOpt];
+  if (daemonSecurityOptions.includes("name=apparmor"))
+    options.push("apparmor=ai-workspace-codex-v1");
+  return options;
+}

@@ -32,7 +32,7 @@ import {
 import { packageBudgets } from "../runner/package-disk.js";
 import { packagePresetResults } from "../runner/package-request.js";
 import { redact } from "./security.js";
-import { codexSandboxSecurityOpt } from "./runner-seccomp.js";
+import { codexSandboxSecurityOpts } from "./runner-seccomp.js";
 import {
   prepareProfile,
   recoverRunProfiles,
@@ -70,6 +70,9 @@ export async function launch(
     codexSandbox?: boolean;
   } = {},
 ): Promise<Running> {
+  const sandboxOptions = options.codexSandbox
+    ? codexSandboxSecurityOpts((await docker.info()).SecurityOptions ?? [])
+    : [];
   const w = chatId ? await chatWorkspace(chatId) : null;
   const projectEnvId = options.projectEnv ? w?.project_id : null;
   const image =
@@ -337,10 +340,7 @@ export async function launch(
               ],
             }
           : {}),
-        SecurityOpt: [
-          "no-new-privileges:true",
-          ...(options.codexSandbox ? [codexSandboxSecurityOpt] : []),
-        ],
+        SecurityOpt: ["no-new-privileges:true", ...sandboxOptions],
         ReadonlyRootfs: !installPackages,
         Tmpfs: {
           "/tmp": "rw,nosuid,nodev,size=512m",

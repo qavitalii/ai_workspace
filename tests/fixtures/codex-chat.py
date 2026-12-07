@@ -3,7 +3,7 @@ endpoint. Only inference is simulated; tools, sandbox and approvals are real.
 No account credentials or external inference are used.
 """
 
-import http.server, json, os, pathlib, queue, signal, subprocess, threading, time
+import http.server, json, os, pathlib, queue, re, signal, subprocess, threading, time
 
 step = 0
 commands = json.loads(os.environ["CHAT_PROBE_COMMANDS"])
@@ -18,7 +18,22 @@ class Model(http.server.BaseHTTPRequestHandler):
         tools = [t.get("name") for t in body.get("tools", [])]
         global step
         if step < len(commands):
-            if "exec_command" in tools:
+            namespace = None
+            if isinstance(commands[step], dict):
+                for tool in body["tools"]:
+                    if (
+                        tool.get("type") == "namespace"
+                        and re.fullmatch(r"mcp__workspace_packages_[0-9a-f]+", tool["name"])
+                        and any(child["name"] == "install" for child in tool["tools"])
+                    ):
+                        namespace = tool["name"]
+                        break
+                if namespace is None:
+                    self.send_error(400, "Codex did not advertise the package installer")
+                    return
+                name = "install"
+                args = commands[step]
+            elif "exec_command" in tools:
                 name = "exec_command"
                 args = {
                     "cmd": commands[step],
@@ -40,6 +55,8 @@ class Model(http.server.BaseHTTPRequestHandler):
                 "name": name,
                 "arguments": json.dumps(args),
             }
+            if namespace is not None:
+                item["namespace"] = namespace
         else:
             item = {
                 "id": "msg_done",
@@ -140,7 +157,7 @@ def conversation(input):
 
     try:
         send({"type": "start", "input": input})
-        deadline = time.monotonic() + 80
+        deadline = time.monotonic() + (180 if os.environ.get("PROBE_STAGE") == "mcp" else 80)
         while time.monotonic() < deadline:
             e = incoming.get(timeout=max(0.1, deadline - time.monotonic()))
             events.append(e)

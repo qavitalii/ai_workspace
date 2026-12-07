@@ -74,11 +74,14 @@ For light workloads, 4 GB RAM is a reasonable starting estimate, not a benchmark
 
 Codex tasks in `read-only` and `workspace-write` modes use a bundled seccomp profile for their nested bubblewrap sandbox.
 It is sent inline through the Docker API, so there is no profile file to copy
-onto the Docker host. The host must support unprivileged user namespaces under
-its kernel and LSM policy. If bubblewrap reports a namespace or mount denial,
-check that policy and run the [sandbox verification](architecture.md#codex-sandbox-inside-docker);
-do not switch to privileged containers or disable seccomp. Upgrade the server
-and runner together to apply the profile and project-tool integration.
+onto the Docker host. On hosts where Docker reports AppArmor, Workspace also
+selects the named `ai-workspace-codex-v1` profile for these two modes.
+The installer and update builds load it and persist it in `/etc/apparmor.d/`.
+For a non-root installation or a manual build outside the Workspace scripts,
+run `sudo ./ops/install-codex-apparmor.sh` on the Docker host first. The host
+needs the `apparmor` package and support for unprivileged user namespaces.
+If the profile was unloaded or changed, rerun the same command.
+Upgrade the server and runner together.
 
 The installer creates `.env` with permissions `600`. Do not commit it or include it in support requests.
 

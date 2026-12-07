@@ -105,25 +105,37 @@ describe("runtime output lifecycle with an isolated Docker fixture", () => {
       await running.stop();
     }
   });
-  it("sends an inline sandbox profile only when requested for Codex", async () => {
-    const { create } = await fixture();
-    for (const codexSandbox of [false, true]) {
-      const run = await launch(null, "fixture-account", vi.fn(), {
-        codexSandbox,
+  it.each([false, true])(
+    "selects the restricted Codex profiles with AppArmor=%s",
+    async (appArmor) => {
+      const { create } = await fixture();
+      const info = vi.spyOn(docker, "info").mockResolvedValue({
+        SecurityOptions: appArmor
+          ? ["name=apparmor", "name=seccomp,profile=builtin"]
+          : ["name=seccomp,profile=builtin"],
       });
-      try {
-        expect(create.mock.lastCall![0].HostConfig?.SecurityOpt).toEqual([
-          "no-new-privileges:true",
-          ...(codexSandbox ? [codexSandboxSecurityOpt] : []),
-        ]);
-        expect(create.mock.lastCall![0].Env).toContain(
-          "WORKSPACE_PROJECT_ENV_WRITABLE=0",
-        );
-      } finally {
-        await run.stop();
+      for (const codexSandbox of [false, true]) {
+        const run = await launch(null, "fixture-account", vi.fn(), {
+          codexSandbox,
+        });
+        try {
+          expect(create.mock.lastCall![0].HostConfig?.SecurityOpt).toEqual([
+            "no-new-privileges:true",
+            ...(codexSandbox ? [codexSandboxSecurityOpt] : []),
+            ...(codexSandbox && appArmor
+              ? ["apparmor=ai-workspace-codex-v1"]
+              : []),
+          ]);
+          expect(info).toHaveBeenCalledTimes(codexSandbox ? 1 : 0);
+          expect(create.mock.lastCall![0].Env).toContain(
+            "WORKSPACE_PROJECT_ENV_WRITABLE=0",
+          );
+        } finally {
+          await run.stop();
+        }
       }
-    }
-  });
+    },
+  );
   it.each([
     [null, undefined],
     ["fixture-project", undefined],
